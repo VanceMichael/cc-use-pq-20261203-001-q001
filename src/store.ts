@@ -5,6 +5,7 @@ import { mkdirSync } from 'node:fs';
 import { type Book, type Context, type Event, decode, empty, encode } from './contracts/model.js';
 import { parseEnvelope, type Command } from './contracts/commands.js';
 import { directory, receive, hold, decide } from './depot/inventory.js';
+import { registerSubstitution, toggleSubstitution } from './depot/substitution.js';
 import { cancelDemand, cancelShipment, openDemand, reserve } from './dispatch/allocation.js';
 import { close, depart, receipt, recover } from './dispatch/custody.js';
 import { stockFlow } from './depot/stock-flow.js';
@@ -60,6 +61,10 @@ function execute(context: Context, command: Command): unknown {
     case 'site.toggle':
     case 'article.register':
       return directory(context,command);
+    case 'substitution.register':
+      return registerSubstitution(context,command);
+    case 'substitution.toggle':
+      return toggleSubstitution(context,command);
     case 'lot.receive':
       return receive(context,command);
     case 'lot.hold':

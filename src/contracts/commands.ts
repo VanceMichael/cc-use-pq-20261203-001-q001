@@ -6,14 +6,19 @@ export type Command =
   | { type: 'site.register'; site: Site }
   | { type: 'site.toggle'; site: string; enabled: boolean }
   | { type: 'article.register'; article: Article }
+  | { type: 'substitution.register'; substitution: string; destination: string; article: string;
+      alternative: string; ratio: number }
+  | { type: 'substitution.toggle'; substitution: string; enabled: boolean }
   | { type: 'lot.receive'; lot: string; depot: string; article: string; donatedBy: string;
-      expiresAt: string; allowed: Site['destination'][]; quantity: number; condition: HeldState; reason: string | null }
+      expiresAt: string; allowed: Site['destination'][]; quantity: number; condition: HeldState;
+      reason: string | null; earmarked: boolean }
   | { type: 'lot.hold'; lot: string; quantity: number; reason: string }
   | { type: 'exception.decide'; exception: string; quantity: number; decision: Resolution; note: string }
-  | { type: 'demand.open'; demand: string; destination: string; due: string; notes: string; lines: DemandLine[] }
+  | { type: 'demand.open'; demand: string; destination: string; due: string; notes: string;
+      lines: DemandLine[]; kit: { id: string; packs: number } | null }
   | { type: 'demand.cancel'; demand: string; reason: string }
   | { type: 'shipment.reserve'; shipment: string; demand: string; depot: string; plannedArrival: string;
-      selection: { line: string; quantity: number }[]; partial: boolean }
+      selection: { line: string; quantity: number }[]; partial: boolean; packs: number | null }
   | { type: 'shipment.depart'; shipment: string; carrier: string; loadLabel: string }
   | { type: 'shipment.cancel'; shipment: string; reason: string }
   | { type: 'shipment.receipt'; shipment: string; receipt: string; receiver: string; lines: ReceiptLine[] }
@@ -67,9 +72,10 @@ function articleCommand(raw: Record<string, unknown>): Command {
 }
 
 function lotCommand(raw: Record<string, unknown>): Command {
-  keys(raw,['type','lot','depot','article','donatedBy','expiresAt','allowed','quantity','condition','reason']);
+  keys(raw,['type','lot','depot','article','donatedBy','expiresAt','allowed','quantity','condition','reason','earmarked']);
   const condition=pick(raw.condition,['available','held'],'condition');
   check(condition==='held' || raw.reason===undefined, 'INVALID_INPUT','可入库物资无需冻结说明',400);
+  const earmarked=raw.earmarked===undefined ? false : flag(raw.earmarked,'earmarked');
   return {
     type:'lot.receive',
     lot:id(raw.lot,'lot'),
@@ -81,40 +87,84 @@ function lotCommand(raw: Record<string, unknown>): Command {
     quantity:count(raw.quantity,'quantity'),
     condition,
     reason:condition==='held'?label(raw.reason,'reason'):null,
+    earmarked,
+  };
+}
+
+function substitutionCommand(raw: Record<string, unknown>): Command {
+  keys(raw,['type','substitution','destination','article','alternative','ratio']);
+  return {
+    type:'substitution.register',
+    substitution:id(raw.substitution,'substitution'),
+    destination:id(raw.destination,'destination'),
+    article:id(raw.article,'article'),
+    alternative:id(raw.alternative,'alternative'),
+    ratio:count(raw.ratio,'ratio',1,10_000),
   };
 }
 
 function demandCommand(raw: Record<string,unknown>): Command {
-  keys(raw,['type','demand','destination','due','notes','lines']);
+  keys(raw,['type','demand','destination','due','notes','lines','kit']);
+  const isKit=raw.kit!==undefined;
+  check(!(isKit && raw.lines!==undefined),'INVALID_INPUT',
+    '成套申请把组件放在 kit.components，不要再填顶层 lines',400);
+  let kit:{id:string;packs:number}|null=null;
+  let lineSource:unknown[]=[];
+  if (isKit) {
+    const kitRow=object(raw.kit,'kit');
+    keys(kitRow,['id','packs','components']);
+    kit={ id:id(kitRow.id,'kit.id'), packs:count(kitRow.packs,'kit.packs') };
+    lineSource=list(kitRow.components,'kit.components',24);
+  } else {
+    lineSource=list(raw.lines,'lines',24);
+  }
+  const parsedLines=uniqueArray(lineSource,'lines',24,entry=>{
+    const line=object(entry,'line');
+    keys(line,['line','article','quantity','perPack']);
+    const perPackValue=line.perPack===undefined?undefined:count(line.perPack,'perPack');
+    if (kit) {
+      check(perPackValue!==undefined,'INVALID_INPUT','成套申请每个组件须填写每包用量 perPack',400);
+      check(line.quantity===undefined,'INVALID_INPUT','成套组件不填总数量，数量按包数和每包用量计算',400);
+    } else {
+      check(perPackValue===undefined,'INVALID_INPUT','单物资单据不能填写每包用量',400);
+    }
+    const perPack=perPackValue;
+    return { id:id(line.line,'line'),article:id(line.article,'article'),
+      requested:kit?kit.packs*(perPack??0):count(line.quantity,'quantity'),
+      committed:0,delivered:0,...(perPack?{perPack}:{}) };
+  },line=>line.id).sort((a,b)=>a.id.localeCompare(b.id,'en'));
   return {
     type:'demand.open',
     demand:id(raw.demand,'demand'),
     destination:id(raw.destination,'destination'),
     due:instant(raw.due,'due'),
     notes:label(raw.notes,'notes',320),
-    lines:uniqueArray(raw.lines,'lines',24,entry=>{
-      const line=object(entry,'line');
-      keys(line,['line','article','quantity']);
-      return { id:id(line.line,'line'),article:id(line.article,'article'),requested:count(line.quantity,'quantity'),
-        committed:0,delivered:0 };
-    },line=>line.id).sort((a,b)=>a.id.localeCompare(b.id,'en')),
+    lines:parsedLines,
+    kit,
   };
 }
 
 function reserveCommand(raw: Record<string,unknown>): Command {
-  keys(raw,['type','shipment','demand','depot','plannedArrival','selection','partial']);
+  keys(raw,['type','shipment','demand','depot','plannedArrival','selection','partial','packs']);
+  const packs=raw.packs===undefined?null:count(raw.packs,'packs');
+  check(!(packs!==null && raw.selection!==undefined),'INVALID_INPUT',
+    '成套预留只填 packs，不要再按单物资 selection 预留',400);
+  const selection=packs===null
+    ? uniqueArray(raw.selection,'selection',24,entry=>{
+        const row=object(entry,'selection');
+        keys(row,['line','quantity']);
+        return {line:id(row.line,'line'),quantity:count(row.quantity,'quantity')};
+      },row=>row.line).sort((a,b)=>a.line.localeCompare(b.line,'en'))
+    : [];
   return {
     type:'shipment.reserve',
     shipment:id(raw.shipment,'shipment'),
     demand:id(raw.demand,'demand'),
     depot:id(raw.depot,'depot'),
     plannedArrival:instant(raw.plannedArrival,'plannedArrival'),
-    selection:uniqueArray(raw.selection,'selection',24,entry=>{
-      const row=object(entry,'selection');
-      keys(row,['line','quantity']);
-      return {line:id(row.line,'line'),quantity:count(row.quantity,'quantity')};
-    },row=>row.line).sort((a,b)=>a.line.localeCompare(b.line,'en')),
+    selection,
     partial:flag(raw.partial,'partial'),
+    packs,
   };
 }
 
@@ -153,6 +203,11 @@ export function parseCommand(input: unknown): Command {
       return {type:raw.type,site:id(raw.site,'site'),enabled:flag(raw.enabled,'enabled')};
     case 'article.register':
       return articleCommand(raw);
+    case 'substitution.register':
+      return substitutionCommand(raw);
+    case 'substitution.toggle':
+      keys(raw,['type','substitution','enabled']);
+      return {type:raw.type,substitution:id(raw.substitution,'substitution'),enabled:flag(raw.enabled,'enabled')};
     case 'lot.receive':
       return lotCommand(raw);
     case 'lot.hold':

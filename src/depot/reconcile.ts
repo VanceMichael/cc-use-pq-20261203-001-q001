@@ -117,20 +117,38 @@ function checkException(book: Book, item: Exception, checked: TransferChecks): v
 function checkPortion(book: Book, shipment: Shipment, portion: ShipmentLine, demand: Demand, checked:TransferChecks) {
   const lot=book.lots.get(portion.lot);
   const wanted=demand.lines.find(line=>line.id===portion.demandLine);
-  ensure(lot && wanted && lot.depot===shipment.depot && lot.article===wanted.article,
+  ensure(lot && wanted && lot.depot===shipment.depot,
     shipment.id,'分配行的物资、仓库或需求行不一致');
+  if (portion.substitute) {
+    ensure(lot.article===portion.substitute.alternative && wanted.article===portion.substitute.article,
+      shipment.id,'替代行的原物资与替代物资对应关系异常');
+    const group=book.sites.get(shipment.destination)!.destination;
+    const approved=[...book.substitutions.values()].some(item=>item.destination===group
+      && item.article===portion.substitute!.article && item.alternative===portion.substitute!.alternative
+      && item.ratio===portion.substitute!.ratio);
+    ensure(approved,shipment.id,'替代行缺少接收点认可的折算规则');
+    ensure(!lot.earmarked,shipment.id,'限定用途批号不能用于替代');
+  } else {
+    ensure(lot.article===wanted.article,shipment.id,'分配行的物资、仓库或需求行不一致');
+  }
   numbered([portion.quantity,portion.accepted,portion.refused,portion.missing,portion.recovered],shipment.id);
   const accounted=processed(portion);
   ensure(portion.quantity>0 && accounted<=portion.quantity && portion.recovered<=portion.missing,
     shipment.id,'发运行数量与处置异常');
+  const ratio=portion.substitute?.ratio??1;
+  if (portion.substitute) {
+    for (const value of [portion.quantity,portion.accepted,portion.refused,portion.missing]) {
+      ensure(value%ratio===0,shipment.id,'替代品数量不是认可折算比率的整数倍');
+    }
+  }
   const values=index(checked.lots,lot.id,blankStock);
   const quantities=demandLineAt(checked.demands,demand.id,wanted.id);
   if (shipment.status==='loading') {
     values.reserved+=portion.quantity;
-    quantities.committed+=portion.quantity;
+    quantities.committed+=portion.quantity/ratio;
   } else if (shipment.status==='transit') {
     values.transit+=portion.quantity-accounted;
-    quantities.committed+=portion.quantity-accounted;
+    quantities.committed+=(portion.quantity-accounted)/ratio;
   }
   if (shipment.status==='closed') {
     ensure(accounted===portion.quantity,shipment.id,'关闭后还有未核实的运输量');
@@ -146,7 +164,7 @@ function checkPortion(book: Book, shipment: Shipment, portion: ShipmentLine, dem
     shipment.id,'拒收或找回的货物去向无隔离记录');
   values.lost+=portion.missing-portion.recovered;
   values.delivered+=portion.accepted;
-  quantities.delivered+=portion.accepted;
+  quantities.delivered+=portion.accepted/ratio;
 }
 
 function checkShipment(book:Book, shipment:Shipment, checked:TransferChecks, liveLoads:Set<string>) {
@@ -163,6 +181,23 @@ function checkShipment(book:Book, shipment:Shipment, checked:TransferChecks, liv
   }
   const distinct=new Set(shipment.lines.map(line=>line.id));
   ensure(distinct.size===shipment.lines.length && distinct.size>0,shipment.id,'发运行编号重复或为空');
+  if (demand.kit) {
+    ensure(shipment.packs!==null && shipment.packs>0,shipment.id,'成套发运缺少承诺包数');
+    for (const wanted of demand.lines) {
+      const perPack=wanted.perPack!;
+      const equivalent=sum(shipment.lines.filter(line=>line.demandLine===wanted.id),
+        line=>line.quantity/(line.substitute?.ratio??1));
+      // 补发整车可能只含仍欠的部分品项；出现的行须是整包用量的整数倍且不超过承诺包数
+      if (equivalent===0) {
+        continue;
+      }
+      ensure(equivalent%perPack===0 && equivalent<=shipment.packs*perPack,
+        shipment.id,'成套发运各物资行与承诺整包数不符');
+    }
+  } else {
+    ensure(shipment.packs===null,shipment.id,'单物资发运不能带整包数');
+    ensure(shipment.lines.every(line=>line.substitute===null),shipment.id,'单物资发运不能出现替代行');
+  }
   for (const line of shipment.lines) {
     checkPortion(book,shipment,line,demand,checked);
   }
@@ -182,6 +217,13 @@ function checkDemand(book:Book, demand:Demand, checked:Map<string,DemandTotals>|
   ensure(book.sites.get(demand.destination)?.kind==='distribution',demand.id,'需求接收点未登记');
   const ids=new Set(demand.lines.map(line=>line.id));
   ensure(ids.size===demand.lines.length && ids.size>0,demand.id,'需求行重复或为空');
+  if (demand.kit) {
+    ensure(demand.lines.every(line=>line.perPack!>0),demand.id,'成套需求缺少每包用量');
+    ensure(demand.lines.every(line=>line.requested===demand.kit!.packs*line.perPack!),
+      demand.id,'成套需求总需求与包数和每包用量不符');
+  } else {
+    ensure(demand.lines.every(line=>line.perPack===undefined),demand.id,'单物资需求带了每包用量');
+  }
   for (const line of demand.lines) {
     const total=checked?.get(line.id)??{committed:0,delivered:0};
     numbered([line.requested,line.delivered,line.committed],demand.id);

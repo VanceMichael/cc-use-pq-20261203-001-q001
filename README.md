@@ -27,19 +27,31 @@ POST /api/commands 接受 JSON 对象。外层 key 是全服务唯一的请求�
 | site.register | site、label、kind（depot 或 distribution）、destination（general、shelter 或 clinic） |
 | site.toggle | site、enabled |
 | article.register | article、label、kind（food、drinking-water 或 shelter-supply）、unit、minimumSecondsAtDelivery |
-| lot.receive | lot、depot、article、donatedBy、expiresAt、allowed（接收类别数组）、quantity、condition（available 或 held），隔离需有 reason |
+| substitution.register | substitution、destination、article、alternative、ratio（每折算 1 个原物资所需替代品数量） |
+| substitution.toggle | substitution、enabled |
+| lot.receive | lot、depot、article、donatedBy、expiresAt、allowed（接收类别数组）、quantity、condition（available 或 held），隔离需有 reason；earmarked 标记捐赠限定用途 |
 | lot.hold | lot、quantity、reason |
 | exception.decide | exception、quantity、decision（release 或 dispose）、note |
-| demand.open | demand、destination、due、notes、lines（每行的 line、article、quantity） |
+| demand.open | demand、destination、due、notes；单物资单据填 lines（line、article、quantity），成套申请改填 kit（id、packs、components，每个组件含 line、article、perPack） |
 | demand.cancel | demand、reason |
-| shipment.reserve | shipment、demand、depot、plannedArrival、selection（每行的 line、quantity）、partial |
+| shipment.reserve | 单物资：shipment、demand、depot、plannedArrival、selection（line、quantity）、partial；成套：改填 packs（整包数）与 partial |
 | shipment.depart | shipment、carrier、loadLabel |
 | shipment.cancel | shipment、reason |
-| shipment.receipt | shipment、receipt、receiver、lines（每行的 line、accepted、refused、missing），拒收需给 reason（damaged、expired 或 wrong-label） |
+| shipment.receipt | shipment、receipt、receiver、lines（每行的 line、accepted、refused、missing），拒收需给 reason（damaged、expired 或 wrong-label）；替代品行三类数量都须是 ratio 的整数倍 |
 | shipment.close | shipment |
 | shipment.recover | shipment、line、quantity、note |
 
 同一批号可拆给多个需求，预留按可满足用途及送达时效的批号尽早到期排序。待出库发运可以整笔取消。已出库只有最终说明各行实物去向才可关闭。确认的短少找回后进入接收点隔离，需求只有实际签收后才扣减未收货量。停用接收点不能接新单，但已经发出的货依然可以据实登记。仓内隔离只在尚未过期且仓库可受理时可以放行。接收点隔离品只办理就地处置。
+
+## 成套生活包与认可替代
+
+安置点可用 `substitution.register` 事先认可“某发放类别下，用另一规格按 ratio 折算替代某物资”，认可关系可随时停用。成套需求在 `demand.open` 的 `kit` 中登记每包组件和申请包数，原有单物资单据保持不变。
+
+- `shipment.reserve` 对成套需求只接受 `packs`，系统按整包试算：每个组件先取原物资批号，不足时再按认可比率取非限定用途的替代批号，替代品只按 ratio 的整数倍折算。库存只够部分时，`partial:true` 会承诺能组齐的最大整包数；同一次预留共用一张已占用清单，一件实物不会同时补两套，跨发运也靠批号 `available`/`reserved` 台账自然互斥。
+- 捐赠时限定用途（`earmarked:true`）的批号即使规格正好也不能充当替代品，只能按原物资发放。
+- 一套物资可分多次发运、多次签收。替代品按 ratio 折算计入需求行的承诺与签收量，批号实物台账仍按原单位记账；替代品的签收、拒收、短少数量都必须是 ratio 的整数倍，拒收和短少不计入完成。
+- `GET /api/demands/{id}` 的 `kit` 段给出可真正发放的完整包数（`packsReadyToIssue`，按各组件已签收折算量取小）、仍开着的包数、每行已收散件与真正还需补发的折算量；`looseSubstitutes` 列出已签收但尚未组进整包、留待下一次补齐的替代实物。后续补发只按未满足的折算量配货，不会再领一份已经签收的替代品。已组进整包的组件不能再配下一套。
+- 装车单 `GET /api/shipments/{id}/manifest` 在替代行标注原物资、替代规格、比率和折算量，并标出批号是否捐赠限定。
 
 ## 查询
 

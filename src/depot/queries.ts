@@ -3,6 +3,8 @@ import type { Book, Demand, Lot, Shipment } from '../contracts/model.js';
 import { lookup, outlet, stockReason } from './inventory.js';
 import { outstanding } from '../dispatch/allocation.js';
 import { processed } from '../dispatch/custody.js';
+import { kitProgress, looseSubstituteLots } from '../dispatch/kits.js';
+import { activeSubstitutions } from './substitution.js';
 import { check, sum } from '../shared.js';
 
 type Totals=Pick<Lot,'total'|'available'|'held'|'reserved'|'transit'|'delivered'|'disposed'|'lost'>;
@@ -95,9 +97,12 @@ function shipmentProgress(shipment:Shipment) {
 
 function demandView(book:Book,code:string) {
   const demand=lookup(book.demands,code,'需求');
+  const kit=kitProgress(book,demand);
   return {
     demand:demandProgress(demand),
     shipments:written(book.shipments).filter(item=>item.demand===code).map(shipmentProgress),
+    kit,
+    looseSubstitutes:kit?looseSubstituteLots(book,demand):[],
   };
 }
 
@@ -128,10 +133,17 @@ function receptionBoard(book:Book,code:string,at:string,through:string) {
   check(through>=at,'INVALID_TIME','窗口结束不能早于观察时间',400);
   const needs=written(book.demands).filter(demand=>demand.destination===code &&
     demand.status==='open' && demand.due<=through).sort((a,b)=>a.due.localeCompare(b.due) || a.id.localeCompare(b.id,'en'))
-    .map(demand=>({
-      demand:demand.id,due:demand.due,overdue:demand.due<at,
-      outstanding:sum(demand.lines,outstanding),inCommitment:sum(demand.lines,line=>line.committed),
-    }));
+    .map(demand=>{
+      const kit=kitProgress(book,demand);
+      return {
+        demand:demand.id,due:demand.due,overdue:demand.due<at,
+        outstanding:sum(demand.lines,outstanding),inCommitment:sum(demand.lines,line=>line.committed),
+        kit:kit?{
+          kitId:kit.kitId,requestedPacks:kit.requestedPacks,
+          packsReadyToIssue:kit.packsReadyToIssue,openPacks:kit.openPacks,
+        }:null,
+      };
+    });
   const expected=written(book.shipments).filter(shipment=>shipment.destination===code &&
     shipment.status==='transit' && shipment.plannedArrival<=through)
     .sort((a,b)=>a.plannedArrival.localeCompare(b.plannedArrival) || a.id.localeCompare(b.id,'en'))
@@ -163,7 +175,11 @@ function conservation(book:Book,depot:string|null) {
 export function view(book:Book,input:View): unknown {
   switch(input.kind) {
     case 'directory':
-      return {sites:written(book.sites),articles:written(book.articles)};
+      return {
+        sites:written(book.sites),
+        articles:written(book.articles),
+        substitutions:written(book.substitutions),
+      };
     case 'inventory':
       return inventory(book,input.depot,input.article);
     case 'lot':
@@ -196,9 +212,22 @@ export function availability(book: Book, depot: string, demandId: string, arriva
       id:lot.id,available:lot.available,expiresAt:lot.expiresAt,reason:stockReason(lot,article,site.destination,arrival),
     }));
     const offer=sum(source.filter(lot=>lot.reason==='eligible'),lot=>lot.available);
+    const alternatives=activeSubstitutions(book,site.destination,line.article).map(rule=>{
+      const alternative=lookup(book.articles,rule.alternative,'替代物资');
+      const subLots=lots.filter(lot=>lot.article===rule.alternative).map(lot=>({
+        id:lot.id,available:lot.available,expiresAt:lot.expiresAt,
+        reason:lot.earmarked?'donor-restriction':stockReason(lot,alternative,site.destination,arrival),
+      }));
+      const eligiblePhysical=sum(subLots.filter(lot=>lot.reason==='eligible'),lot=>lot.available);
+      return {
+        substitution:rule.id,article:rule.alternative,ratio:rule.ratio,
+        equivalentSupply:Math.floor(eligiblePhysical/rule.ratio),
+        sources:subLots,
+      };
+    });
     return {
       line:line.id,article:line.article,outstanding:outstanding(line),supply:offer,
-      sources:source,
+      sources:source,alternatives,
     };
   });
   return {

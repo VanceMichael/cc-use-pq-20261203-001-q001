@@ -25,6 +25,13 @@ export function manifest(book:Book, shipmentId:string) {
       expiresAt:lot.expiresAt,
       distributionGroup:destination.destination,
       donor:lot.donatedBy,
+      donorEarmarked:lot.earmarked,
+      substitute:row.substitute?{
+        forArticle:row.substitute.article,
+        alternative:row.substitute.alternative,
+        ratio:row.substitute.ratio,
+        equivalent:row.quantity/row.substitute.ratio,
+      }:null,
       unloaded:row.accepted+row.refused,
       declaredMissing:row.missing-row.recovered,
       recovered:row.recovered,
@@ -57,6 +64,7 @@ export function manifest(book:Book, shipmentId:string) {
     loadLabel:shipment.loadLabel,
     plannedArrival:shipment.plannedArrival,
     canBeLoaded:shipment.status==='loading' && depot.enabled && destination.enabled,
+    kit:demand.kit?{kitId:demand.kit.id,packs:shipment.packs,requestedPacks:demand.kit.packs}:null,
     packing,
     lines,
   };

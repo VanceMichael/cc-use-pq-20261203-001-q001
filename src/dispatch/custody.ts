@@ -55,17 +55,26 @@ function applyDisposition(context: Context, shipment: Shipment, disposition: Rec
   check(total<=portion.quantity-processed(portion),'RECEIPT_OVERAGE','累计签收和差异超过发运量');
   check(disposition.accepted===0 || freshAt(lot,article,context.at),'NOT_FRESH_AT_RECEIPT',
     '实到批号不满足最短可使用时长，须按差异处理');
+  if (portion.substitute) {
+    const ratio=portion.substitute.ratio;
+    for (const [label,value] of [['签收',disposition.accepted],['拒收',disposition.refused],['短少',disposition.missing]] as const) {
+      check(value%ratio===0,'SUBSTITUTE_RATIO',
+        '替代品 '+label+' 数量须是认可折算比率 '+ratio+' 的整数倍');
+    }
+  }
   portion.accepted+=disposition.accepted;
   portion.refused+=disposition.refused;
   portion.missing+=disposition.missing;
+  // 批号台账始终按实物单位；需求台账按原物资折算单位记账
+  const ratio=portion.substitute?.ratio??1;
   lot.transit-=total;
   lot.delivered+=disposition.accepted;
   lot.held+=disposition.refused;
   // Unlocated goods remain part of the lot's accounted total. Recovery moves
   // them from this loss bucket to the receiver's quarantine.
   lot.lost+=disposition.missing;
-  wanted.delivered+=disposition.accepted;
-  wanted.committed-=total;
+  wanted.delivered+=disposition.accepted/ratio;
+  wanted.committed-=total/ratio;
   if (!disposition.refused) {
     return null;
   }

@@ -76,6 +76,12 @@ export function admissibleLots(book: Book, depot: string, article: Article, grou
       || a.id.localeCompare(b.id,'en'));
 }
 
+// 替代品批号：捐赠时限定用途（earmarked）的批号即便规格相符也不能用来替代
+export function admissibleSubstituteLots(book: Book, depot: string, alternative: Article,
+                                         group: Destination, arrival: string): Lot[] {
+  return admissibleLots(book,depot,alternative,group,arrival).filter(lot=>!lot.earmarked);
+}
+
 type NewException=Pick<Exception,'lot'|'shipment'|'line'|'origin'|'reason'|'total'>;
 
 export function quarantine(context: Context, source: NewException): Exception {
@@ -114,6 +120,7 @@ export function receive(context: Context, command: LotReceive) {
     depot:place.id,
     donatedBy:command.donatedBy,
     allowed:[...command.allowed],
+    earmarked:command.earmarked,
     expiresAt:command.expiresAt,
     arrivedAt:at,
     total:command.quantity,

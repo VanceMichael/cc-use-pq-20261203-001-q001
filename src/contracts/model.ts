@@ -30,6 +30,8 @@ export interface Lot {
   depot: string;
   donatedBy: string;
   allowed: Destination[];
+  // 捐赠时限定用途的批号，规格相符也只能按原物资发放，不能充当替代品
+  earmarked: boolean;
   expiresAt: string;
   arrivedAt: string;
   total: number;
@@ -42,12 +44,30 @@ export interface Lot {
   lost: number;
 }
 
+export interface Substitution {
+  id: string;
+  destination: string;
+  article: string;
+  alternative: string;
+  // 每折算 1 个原物资所需的替代品数量
+  ratio: number;
+  approvedAt: string;
+  enabled: boolean;
+}
+
 export interface DemandLine {
   id: string;
   article: string;
   requested: number;
   committed: number;
   delivered: number;
+  // 成套需求中每包所需的该物资数量；单物资单据不带此字段
+  perPack?: number;
+}
+
+export interface KitRequest {
+  id: string;
+  packs: number;
 }
 
 export interface Demand {
@@ -58,6 +78,8 @@ export interface Demand {
   notes: string;
   status: DemandStatus;
   lines: DemandLine[];
+  // 存在即表示成套（生活包）申请，数值为申请的整包数
+  kit: KitRequest | null;
 }
 
 export interface ShipmentLine {
@@ -69,6 +91,8 @@ export interface ShipmentLine {
   refused: number;
   missing: number;
   recovered: number;
+  // 替代品行：原物资、替代物资及批准的折算比率；原物资行不带此字段
+  substitute: { article: string; alternative: string; ratio: number } | null;
 }
 
 export interface Shipment {
@@ -84,6 +108,8 @@ export interface Shipment {
   carrier: string | null;
   status: DispatchStatus;
   lines: ShipmentLine[];
+  // 成套发运实际承诺的整包数；单物资发运不带此字段
+  packs: number | null;
 }
 
 export interface Exception {
@@ -124,6 +150,7 @@ export interface Book {
   lastTime: string | null;
   sites: Map<string, Site>;
   articles: Map<string, Article>;
+  substitutions: Map<string, Substitution>;
   lots: Map<string, Lot>;
   demands: Map<string, Demand>;
   shipments: Map<string, Shipment>;
@@ -152,6 +179,7 @@ export function empty(): Book {
     version: 1, revision: 0, events: 0, lastTime: null,
     sites: new Map(),
     articles: new Map(),
+    substitutions: new Map(),
     lots: new Map(),
     demands: new Map(),
     shipments: new Map(),
@@ -177,6 +205,7 @@ export function encode(book: Book): Serialized {
     lastTime: book.lastTime,
     sites: sorted(book.sites),
     articles: sorted(book.articles),
+    substitutions: sorted(book.substitutions),
     lots: sorted(book.lots),
     demands: sorted(book.demands),
     shipments: sorted(book.shipments),
@@ -186,21 +215,22 @@ export function encode(book: Book): Serialized {
 }
 
 export function decode(source: string): Book {
-  const data = JSON.parse(source) as Serialized;
+  const data = JSON.parse(source) as Partial<Serialized>;
   if (data.version !== 1) {
     throw new Error('不支持的台账版本');
   }
   return {
     version: data.version,
-    revision: data.revision,
-    events: data.events,
-    lastTime: data.lastTime,
-    sites: new Map(data.sites),
-    articles: new Map(data.articles),
-    lots: new Map(data.lots),
-    demands: new Map(data.demands),
-    shipments: new Map(data.shipments),
-    exceptions: new Map(data.exceptions),
-    receipts: new Map(data.receipts),
+    revision: data.revision!,
+    events: data.events!,
+    lastTime: data.lastTime!,
+    sites: new Map(data.sites!),
+    articles: new Map(data.articles!),
+    substitutions: new Map(data.substitutions ?? []),
+    lots: new Map((data.lots ?? []).map(([key, lot]) => [key, { ...lot, earmarked: lot.earmarked ?? false }])),
+    demands: new Map(data.demands!),
+    shipments: new Map(data.shipments!),
+    exceptions: new Map(data.exceptions!),
+    receipts: new Map(data.receipts!),
   };
 }
